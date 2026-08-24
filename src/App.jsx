@@ -979,31 +979,8 @@ function App() {
     setErroBanco('')
     setSolicitandoExclusaoId(solicitacao.id)
 
-    let pedido = pedidosExclusao.find(
-      (item) => item.solicitacao_id === solicitacao.id,
-    )
-
-    if (!pedido) {
-      const { data, error } = await supabase
-        .from('pedidos_exclusao')
-        .insert({ solicitacao_id: solicitacao.id })
-        .select('id, solicitacao_id, status')
-        .single()
-
-      if (error) {
-        console.error(error)
-        setErroBanco('Erro ao preparar exclusão: ' + error.message)
-        setSolicitandoExclusaoId(null)
-        return
-      }
-
-      pedido = data
-    }
-
-    const { error } = await supabase.rpc('decidir_pedido_exclusao', {
-      pedido_id: pedido.id,
-      decisao: 'aprovado',
-      observacao: 'Exclusão direta realizada pelo administrador.',
+    const { error } = await supabase.rpc('excluir_solicitacao_admin', {
+      alvo_id: solicitacao.id,
     })
 
     if (error) {
@@ -1017,10 +994,10 @@ function App() {
       itensAtuais.filter((item) => item.id !== solicitacao.id),
     )
     setPedidosExclusao((pedidosAtuais) =>
-      pedidosAtuais.filter((item) => item.id !== pedido.id),
+      pedidosAtuais.filter((item) => item.solicitacao_id !== solicitacao.id),
     )
     setPedidosAdmin((pedidosAtuais) =>
-      pedidosAtuais.filter((item) => item.id !== pedido.id),
+      pedidosAtuais.filter((item) => item.solicitacao_id !== solicitacao.id),
     )
     setSolicitandoExclusaoId(null)
   }
