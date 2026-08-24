@@ -109,6 +109,11 @@ function App() {
   const [mensagemAdmin, setMensagemAdmin] = useState('')
   const [novaConta, setNovaConta] = useState({ nome: '', email: '', senha: '' })
   const [criandoConta, setCriandoConta] = useState(false)
+  const [avisoMensal, setAvisoMensal] = useState(null)
+  const [historicoMensal, setHistoricoMensal] = useState([])
+  const [replanejamentos, setReplanejamentos] = useState([])
+  const [dadosReplanejamento, setDadosReplanejamento] = useState({})
+  const [salvandoReplanejamentoId, setSalvandoReplanejamentoId] = useState(null)
   const [mostrarResumo, setMostrarResumo] = useState(false)
   const [mensagemResumo, setMensagemResumo] = useState('')
   const [resultadoCopia, setResultadoCopia] = useState('')
@@ -176,6 +181,8 @@ function App() {
       carregarPedidosExclusao(usuario.id)
       carregarPerfil(usuario.id)
       carregarPerfisVisiveis()
+      carregarAvisoMensal()
+      carregarReplanejamentos()
     }
   }, [usuario])
 
@@ -183,6 +190,7 @@ function App() {
     if (perfilAtual?.funcao === 'admin') {
       carregarPedidosAdmin()
       carregarContasAdmin()
+      carregarHistoricoMensal()
     }
     // Os carregamentos devem ocorrer somente quando o perfil autenticado muda.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -377,6 +385,7 @@ function App() {
     const { data, error } = await supabase
       .from('solicitacoes')
       .select('*')
+      .eq('arquivada', false)
       .order('criado_em', { ascending: false })
 
     if (error) {
@@ -388,6 +397,92 @@ function App() {
     }
 
     setCarregando(false)
+  }
+
+  async function carregarAvisoMensal() {
+    const { data, error } = await supabase.rpc('obter_aviso_fechamento_pendente')
+    if (error) {
+      console.error('Erro ao carregar fechamento mensal:', error)
+      return
+    }
+    setAvisoMensal(data?.[0] ?? null)
+  }
+
+  async function confirmarAvisoMensal() {
+    if (!avisoMensal) return
+    const { error } = await supabase.rpc('confirmar_aviso_fechamento', {
+      fechamento_id: avisoMensal.id,
+    })
+    if (!error) setAvisoMensal(null)
+  }
+
+  async function carregarHistoricoMensal() {
+    const { data, error } = await supabase
+      .from('historico_solicitacoes')
+      .select('*')
+      .order('competencia', { ascending: false })
+      .order('arquivado_em', { ascending: false })
+    if (error) {
+      setErroAdmin('Erro ao carregar histórico mensal: ' + error.message)
+      return
+    }
+    setHistoricoMensal(data ?? [])
+  }
+
+  async function carregarReplanejamentos() {
+    const { data, error } = await supabase
+      .from('replanejamentos_mensais')
+      .select('*')
+      .neq('status', 'concluido')
+      .order('criado_em', { ascending: true })
+    if (error) {
+      console.error('Erro ao carregar replanejamentos:', error)
+      return
+    }
+    setReplanejamentos(data ?? [])
+  }
+
+  function alterarDadosReplanejamento(id, campo, valor) {
+    setDadosReplanejamento((atuais) => ({
+      ...atuais,
+      [id]: { ...(atuais[id] ?? {}), [campo]: valor },
+    }))
+  }
+
+  async function enviarReplanejamento(item, comoAdmin = false) {
+    const dados = dadosReplanejamento[item.id] ?? {}
+    if (!dados.motivo?.trim() || !dados.prazo) return
+    setSalvandoReplanejamentoId(item.id)
+    const parametros = comoAdmin
+      ? {
+          replanejamento_id: item.id,
+          motivo_final: dados.motivo,
+          novo_prazo: dados.prazo,
+          novo_responsavel: dados.responsavelId || null,
+        }
+      : {
+          replanejamento_id: item.id,
+          motivo_informado: dados.motivo,
+          prazo_proposto: dados.prazo,
+          responsavel_proposto: dados.responsavelId || null,
+        }
+    const { error } = await supabase.rpc(
+      comoAdmin ? 'aprovar_replanejamento' : 'enviar_replanejamento',
+      parametros,
+    )
+    if (error) {
+      const mensagem = 'Erro ao enviar replanejamento: ' + error.message
+      if (comoAdmin) setErroAdmin(mensagem)
+      else setErroBanco(mensagem)
+    } else {
+      setDadosReplanejamento((atuais) => {
+        const copia = { ...atuais }
+        delete copia[item.id]
+        return copia
+      })
+      await Promise.all([carregarReplanejamentos(), carregarSolicitacoes()])
+    }
+    setSalvandoReplanejamentoId(null)
   }
 
   async function carregarPedidosExclusao(usuarioId) {
@@ -1353,6 +1448,23 @@ function App() {
         </div>
       </header>
 
+      {avisoMensal && (
+        <div className="modal-overlay" role="presentation">
+          <section className="modal-fechamento" role="dialog" aria-modal="true" aria-labelledby="titulo-fechamento">
+            <span className="rotulo-admin">FECHAMENTO MENSAL</span>
+            <h2 id="titulo-fechamento">Resumo de {new Date(`${avisoMensal.competencia}T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</h2>
+            <p>O mês foi encerrado e as tasks foram registradas no histórico.</p>
+            <div className="resumo-fechamento-grid">
+              <div><strong>{avisoMensal.total}</strong><span>Total</span></div>
+              <div className="resumo-concluido"><strong>{avisoMensal.concluidas}</strong><span>Concluídas</span></div>
+              <div className="resumo-pendente"><strong>{avisoMensal.nao_concluidas}</strong><span>Não concluídas</span></div>
+            </div>
+            <p className="nota-fechamento">As tasks não concluídas foram transferidas e precisam de novo prazo, justificativa e responsável.</p>
+            <button className="botao-principal" onClick={confirmarAvisoMensal}>Entendi</button>
+          </section>
+        </div>
+      )}
+
       <main className="conteudo">
         {perfilAtual && (
           <nav className="navegacao-painel" aria-label="Áreas do sistema">
@@ -1395,6 +1507,8 @@ function App() {
 
             <div className="abas-admin">
               <button className={secaoAdmin === 'exclusoes' ? 'ativa' : ''} onClick={() => setSecaoAdmin('exclusoes')}>Exclusões {pedidosAdmin.length > 0 && <span>{pedidosAdmin.length}</span>}</button>
+              <button className={secaoAdmin === 'replanejamentos' ? 'ativa' : ''} onClick={() => { setSecaoAdmin('replanejamentos'); carregarReplanejamentos() }}>Replanejamentos {replanejamentos.length > 0 && <span>{replanejamentos.length}</span>}</button>
+              <button className={secaoAdmin === 'historico' ? 'ativa' : ''} onClick={() => { setSecaoAdmin('historico'); carregarHistoricoMensal() }}>Histórico mensal</button>
               <button className={secaoAdmin === 'contas' ? 'ativa' : ''} onClick={() => setSecaoAdmin('contas')}>Contas</button>
               <button className={secaoAdmin === 'logs' ? 'ativa' : ''} onClick={() => setSecaoAdmin('logs')}>Atividades</button>
             </div>
@@ -1505,6 +1619,46 @@ function App() {
               </div>
             )}
 
+            {secaoAdmin === 'replanejamentos' && (
+              <div className="area-replanejamentos">
+                <div className="titulo-lista-admin">
+                  <div><h3>Tasks transferidas para o mês atual</h3><span>Defina o prazo final e o novo responsável.</span></div>
+                  <button className="botao-secundario" onClick={carregarReplanejamentos}>Atualizar</button>
+                </div>
+                {replanejamentos.length === 0 ? (
+                  <div className="estado-vazio">Nenhuma task aguardando replanejamento.</div>
+                ) : replanejamentos.map((item) => {
+                  const task = solicitacoes.find((solicitacao) => solicitacao.id === item.solicitacao_id)
+                  const dados = dadosReplanejamento[item.id] ?? {}
+                  return (
+                    <article className="replanejamento-card" key={item.id}>
+                      <div className="replanejamento-info">
+                        <span className="tag tag-atrasada">Aguardando decisão</span>
+                        <h3>{task?.titulo || 'Task transferida'}</h3>
+                        <p>{item.motivo || (item.status === 'aguardando_usuario' ? 'O responsável ainda precisa informar o motivo.' : 'Task anterior sem responsável.')}</p>
+                        {item.prazo_sugerido && <small>Prazo sugerido: {formatarData(item.prazo_sugerido)}</small>}
+                      </div>
+                      <div className="form-replanejamento">
+                        <label className="campo"><span>Motivo final</span><textarea rows="2" value={dados.motivo ?? item.motivo ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'motivo', e.target.value)} /></label>
+                        <label className="campo"><span>Novo prazo</span><input type="date" value={dados.prazo ?? item.prazo_sugerido ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'prazo', e.target.value)} /></label>
+                        <label className="campo"><span>Novo responsável</span><select value={dados.responsavelId ?? item.responsavel_sugerido_id ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'responsavelId', e.target.value)}><option value="">Sem responsável</option>{contasAdmin.filter((conta) => conta.ativo).map((conta) => <option value={conta.id} key={conta.id}>{conta.nome || conta.email}</option>)}</select></label>
+                        <button className="botao-principal" disabled={salvandoReplanejamentoId === item.id || item.status === 'aguardando_usuario'} onClick={() => enviarReplanejamento(item, true)}>{item.status === 'aguardando_usuario' ? 'Aguardando responsável' : 'Aprovar replanejamento'}</button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+
+            {secaoAdmin === 'historico' && (
+              <div className="area-historico-mensal">
+                <div className="titulo-lista-admin"><div><h3>Arquivo mensal de tasks</h3><span>{historicoMensal.length} registro(s) arquivado(s)</span></div><button className="botao-secundario" onClick={carregarHistoricoMensal}>Atualizar</button></div>
+                {historicoMensal.length === 0 ? <div className="estado-vazio">O primeiro histórico aparecerá após o fechamento do mês.</div> : (
+                  <div className="lista-historico-mensal">{historicoMensal.map((item) => <article className="historico-mensal-item" key={item.id}><div><span className={`tag status-${item.status}`}>{nomeStatus(item.status)}</span><h3>{item.titulo}</h3><p>{item.categoria} · {nomePrioridade(item.prioridade)}</p></div><div><strong>{new Date(`${item.competencia}T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</strong><span>{item.responsavel_id ? perfisVisiveis.find((perfil) => perfil.user_id === item.responsavel_id)?.nome || 'Conta removida' : 'Sem responsável'}</span></div></article>)}</div>
+                )}
+              </div>
+            )}
+
             {secaoAdmin === 'logs' && (
               <div className="area-logs-admin">
                 <div className="titulo-lista-admin">
@@ -1526,6 +1680,25 @@ function App() {
                 )}
               </div>
             )}
+          </section>
+        )}
+
+        {perfilAtual?.funcao !== 'admin' && replanejamentos.some((item) => item.status === 'aguardando_usuario') && (
+          <section className="painel-replanejamento-usuario">
+            <div className="titulo-bloco-admin"><h2>Tasks transferidas do mês anterior</h2><p>Informe por que não foram concluídas e sugira o novo prazo e responsável. O administrador será avisado.</p></div>
+            {replanejamentos.filter((item) => item.status === 'aguardando_usuario').map((item) => {
+              const task = solicitacoes.find((solicitacao) => solicitacao.id === item.solicitacao_id)
+              const dados = dadosReplanejamento[item.id] ?? {}
+              return <article className="replanejamento-card" key={item.id}>
+                <div className="replanejamento-info"><span className="tag tag-atrasada">Ação necessária</span><h3>{task?.titulo || 'Task transferida'}</h3></div>
+                <div className="form-replanejamento">
+                  <label className="campo"><span>Motivo da não conclusão</span><textarea rows="2" required value={dados.motivo ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'motivo', e.target.value)} /></label>
+                  <label className="campo"><span>Novo prazo sugerido</span><input type="date" required value={dados.prazo ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'prazo', e.target.value)} /></label>
+                  <label className="campo"><span>Responsável sugerido</span><select value={dados.responsavelId ?? ''} onChange={(e) => alterarDadosReplanejamento(item.id, 'responsavelId', e.target.value)}><option value="">Sem sugestão</option>{perfisVisiveis.filter((perfil) => perfil.funcao !== 'admin').map((perfil) => <option value={perfil.user_id} key={perfil.user_id}>{perfil.nome || 'Usuário'}</option>)}</select></label>
+                  <button className="botao-principal" disabled={salvandoReplanejamentoId === item.id || !dados.motivo?.trim() || !dados.prazo} onClick={() => enviarReplanejamento(item)}>Enviar ao administrador</button>
+                </div>
+              </article>
+            })}
           </section>
         )}
 
