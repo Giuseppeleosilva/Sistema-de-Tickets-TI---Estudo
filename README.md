@@ -1,4 +1,4 @@
-# Controle de Solicitacoes
+# TicketsTI - Sonho dos Moveis
 
 Sistema web para organizar, atribuir e acompanhar solicitacoes operacionais em equipe. O projeto foi desenvolvido como aplicacao full stack para estudo e portfolio em Analise e Desenvolvimento de Sistemas.
 
