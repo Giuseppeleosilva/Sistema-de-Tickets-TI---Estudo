@@ -24,6 +24,31 @@ const CHAVE_TENTATIVAS_LOGIN = 'seguranca_tentativas_login'
 const CHAVE_NIVEL_BLOQUEIO = 'seguranca_nivel_bloqueio'
 const CHAVE_BLOQUEADO_ATE = 'seguranca_bloqueado_ate'
 const DURACOES_BLOQUEIO = [60, 300, 900, 3600]
+const CHAVE_DISPOSITIVO = 'tickets_ti_dispositivo_confiavel'
+
+function gerarTokenDispositivo() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function obterDispositivoSalvo(emailUsuario) {
+  try {
+    const dispositivos = JSON.parse(localStorage.getItem(CHAVE_DISPOSITIVO) || '{}')
+    return dispositivos[emailUsuario] || ''
+  } catch {
+    return ''
+  }
+}
+
+function salvarDispositivo(emailUsuario, token) {
+  let dispositivos
+  try {
+    dispositivos = JSON.parse(localStorage.getItem(CHAVE_DISPOSITIVO) || '{}')
+  } catch {
+    dispositivos = {}
+  }
+  localStorage.setItem(CHAVE_DISPOSITIVO, JSON.stringify({ ...dispositivos, [emailUsuario]: token }))
+}
 
 function App() {
   const [tema, setTema] = useState(() => {
@@ -136,8 +161,8 @@ function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUsuario(session?.user ?? null)
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') setUsuario(null)
     })
 
     return () => {
@@ -171,7 +196,18 @@ function App() {
 
   async function verificarSessao() {
     const { data } = await supabase.auth.getSession()
-    setUsuario(data.session?.user ?? null)
+    if (!data.session) {
+      setUsuario(null)
+      return
+    }
+
+    const { data: sessaoAutorizada } = await supabase.rpc('usuario_esta_ativo')
+    if (sessaoAutorizada === true) {
+      setUsuario(data.session.user)
+    } else {
+      await supabase.auth.signOut()
+      setUsuario(null)
+    }
   }
 
   async function fazerLogin(event) {
@@ -184,7 +220,7 @@ function App() {
     setCarregandoLogin(true)
     setErroLogin('')
 
-    const { error } = await supabase.auth.signInWithPassword({
+    const { data: dadosLogin, error } = await supabase.auth.signInWithPassword({
       email,
       password: senha,
     })
@@ -233,8 +269,22 @@ function App() {
       localStorage.removeItem(CHAVE_TENTATIVAS_LOGIN)
       localStorage.removeItem(CHAVE_NIVEL_BLOQUEIO)
       localStorage.removeItem(CHAVE_BLOQUEADO_ATE)
-      await supabase.auth.signOut()
       const emailNormalizado = email.trim().toLowerCase()
+      const tokenDispositivo = obterDispositivoSalvo(emailNormalizado)
+
+      if (tokenDispositivo) {
+        const { data: dispositivoValido } = await supabase.rpc(
+          'autorizar_sessao_dispositivo',
+          { token_dispositivo: tokenDispositivo },
+        )
+        if (dispositivoValido === true) {
+          setUsuario(dadosLogin.user)
+          setCarregandoLogin(false)
+          return
+        }
+      }
+
+      await supabase.auth.signOut()
       const { error: erroCodigo } = await supabase.auth.signInWithOtp({
         email: emailNormalizado,
         options: { shouldCreateUser: false },
@@ -262,7 +312,7 @@ function App() {
     event.preventDefault()
     setCarregandoLogin(true)
     setErroLogin('')
-    const { error } = await supabase.auth.verifyOtp({
+    const { data, error } = await supabase.auth.verifyOtp({
       email: emailVerificacao,
       token: codigoEmail.trim(),
       type: 'email',
@@ -270,10 +320,23 @@ function App() {
     if (error) {
       setErroLogin('Código inválido ou expirado. Solicite um novo código.')
     } else {
+      const tokenDispositivo = gerarTokenDispositivo()
+      const { error: erroDispositivo } = await supabase.rpc(
+        'registrar_dispositivo_confiavel',
+        { token_dispositivo: tokenDispositivo },
+      )
+      if (erroDispositivo) {
+        await supabase.auth.signOut()
+        setErroLogin('Não foi possível autorizar este dispositivo. Tente novamente.')
+        setCarregandoLogin(false)
+        return
+      }
+      salvarDispositivo(emailVerificacao, tokenDispositivo)
       const { error: erroLog } = await supabase.rpc('registrar_meu_login')
       if (erroLog) console.error('Não foi possível registrar o login:', erroLog)
       setAguardandoCodigo(false)
       setCodigoEmail('')
+      setUsuario(data.user)
     }
     setCarregandoLogin(false)
   }

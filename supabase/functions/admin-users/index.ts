@@ -64,8 +64,9 @@ Deno.serve(async (request) => {
   const { data: dadosClaims, error: erroUsuario } =
     await adminClient.auth.getClaims(token)
   const usuarioAtualId = String(dadosClaims?.claims?.sub ?? '')
+  const sessaoAtualId = String(dadosClaims?.claims?.session_id ?? '')
 
-  if (erroUsuario || !usuarioAtualId) {
+  if (erroUsuario || !usuarioAtualId || !sessaoAtualId) {
     return responder({ error: 'Sessão inválida ou expirada.' }, 401)
   }
 
@@ -81,6 +82,18 @@ Deno.serve(async (request) => {
     perfilAdministrador?.ativo !== true
   ) {
     return responder({ error: 'Acesso restrito ao administrador.' }, 403)
+  }
+
+  const { data: sessaoAutorizada } = await adminClient
+    .from('sessoes_autorizadas')
+    .select('session_id')
+    .eq('session_id', sessaoAtualId)
+    .eq('user_id', usuarioAtualId)
+    .gt('expira_em', new Date().toISOString())
+    .maybeSingle()
+
+  if (!sessaoAutorizada) {
+    return responder({ error: 'Dispositivo não autorizado ou expirado.' }, 401)
   }
 
   let payload: Record<string, unknown>
@@ -227,6 +240,11 @@ Deno.serve(async (request) => {
         throw erroPerfil
       }
 
+      if (!ativo) {
+        await adminClient.from('dispositivos_confiaveis').delete().eq('user_id', usuarioAlvoId)
+        await adminClient.from('sessoes_autorizadas').delete().eq('user_id', usuarioAlvoId)
+      }
+
       await registrarLog(
         ativo ? 'usuario_reativado' : 'usuario_desativado',
         usuarioAlvoId,
@@ -258,6 +276,9 @@ Deno.serve(async (request) => {
         .eq('user_id', usuarioAlvoId)
       if (erroPerfil) throw erroPerfil
 
+      await adminClient.from('dispositivos_confiaveis').delete().eq('user_id', usuarioAlvoId)
+      await adminClient.from('sessoes_autorizadas').delete().eq('user_id', usuarioAlvoId)
+
       await registrarLog('usuario_atualizado', usuarioAlvoId, { email, nome })
       return responder({ success: true })
     }
@@ -283,6 +304,9 @@ Deno.serve(async (request) => {
       if (error) {
         throw error
       }
+
+      await adminClient.from('dispositivos_confiaveis').delete().eq('user_id', usuarioAlvoId)
+      await adminClient.from('sessoes_autorizadas').delete().eq('user_id', usuarioAlvoId)
 
       await registrarLog('senha_redefinida_pelo_admin', usuarioAlvoId, {})
       return responder({ success: true })
