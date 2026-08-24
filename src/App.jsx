@@ -412,12 +412,14 @@ function App() {
       .from('perfis')
       .select('user_id, nome, funcao, ativo')
       .eq('user_id', usuarioId)
-      .single()
+      .maybeSingle()
 
-    if (error) {
+    if (error || !data) {
       console.error(error)
-      setErroBanco('Erro ao carregar perfil: ' + error.message)
       setPerfilAtual(null)
+      setUsuario(null)
+      await supabase.auth.signOut()
+      setErroLogin('Sua sessão precisa ser validada novamente neste dispositivo.')
       return
     }
 
